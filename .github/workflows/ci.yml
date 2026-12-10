@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: |
+          while IFS= read -r t; do [ -z "$t" ] && continue
+            dotnet restore "$t" 2>&1 | tee -a restore.log || { grep -E "error|warning NU1" restore.log | head -20 | sed 's/^/::error::/'; exit 1; }
+          done < .github/ci-targets.txt
+
+      - name: Build
+        run: |
+          while IFS= read -r t; do [ -z "$t" ] && continue
+            dotnet build "$t" --no-restore -c Release 2>&1 | tee -a build.log || { grep -E " error " build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
+          done < .github/ci-targets.txt
+
+      - name: Test
+        run: |
+          while IFS= read -r t; do [ -z "$t" ] && continue
+            dotnet test "$t" --no-build -c Release 2>&1 | tee -a test.log || { grep -E "Failed|error" test.log | head -30 | sed 's/^/::error::/'; exit 1; }
+          done < .github/ci-targets.txt
+
+      - name: Vulnerable packages (including transitive)
+        run: |
+          status=0
+          while IFS= read -r t; do [ -z "$t" ] && continue
+            dotnet list "$t" package --vulnerable --include-transitive 2>&1 | tee vuln.txt
+            if grep -qE "^\s+>" vuln.txt; then
+              grep -E "^\s+>|Project" vuln.txt | sed 's/^/::error::/'
+              status=1
+            fi
+          done < .github/ci-targets.txt
+          exit $status
